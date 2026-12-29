@@ -1,4 +1,10 @@
-// Synthesized Web Audio sound effects & Nepali folk background music for Chicken Delivery
+// Synthesized Web Audio sound effects, Nepali folk background music, & spoken Nepali meme voice clips
+import {
+  getVoiceClipsByCategory,
+  NEPALI_VOICE_CLIPS,
+  PRIORITY_PRELOAD_IDS,
+  VoiceCategory,
+} from './nepaliVoiceLines';
 
 // D-major pentatonic folk scale frequencies (bansuri feel)
 const MELODY_NOTES: Array<{ f: number; beats: number }> = [
@@ -65,6 +71,191 @@ export class SoundEngine {
   private beatStep = 0;
   private nextNoteTime = 0;
   private nextMadalTime = 0;
+  private lastMemeStingAt = 0;
+  private lastEggBreakPick = -1;
+  private lastBumpPick = -1;
+  private cricketTimer: number | null = null;
+
+  // Spoken Nepali meme voice player (preloaded AudioBuffers + gentle music ducking)
+  private voiceBuffers = new Map<string, AudioBuffer>();
+  private voiceFetching = new Map<string, Promise<AudioBuffer | null>>();
+  private voiceFailed = new Map<string, number>();
+  private activeVoiceSource: AudioBufferSourceNode | null = null;
+  private activeVoiceTimer: number | null = null;
+  private lastVoiceAt = 0;
+  private lastVoiceIdByCategory = new Map<VoiceCategory, string>();
+  private preloadStarted = false;
+  private savedMusicVolume = 0.85;
+
+  private canPlayMemeSting(minGapMs = 420): boolean {
+    const nowMs = performance.now();
+    if (nowMs - this.lastMemeStingAt < minGapMs) return false;
+    this.lastMemeStingAt = nowMs;
+    return true;
+  }
+
+  private clearCricketTimer(): void {
+    if (this.cricketTimer !== null) {
+      window.clearTimeout(this.cricketTimer);
+      this.cricketTimer = null;
+    }
+  }
+
+  private stopVoice(): void {
+    if (this.activeVoiceTimer !== null) {
+      window.clearTimeout(this.activeVoiceTimer);
+      this.activeVoiceTimer = null;
+    }
+    if (this.activeVoiceSource) {
+      try {
+        this.activeVoiceSource.stop();
+      } catch {
+        // ignore
+      }
+      this.activeVoiceSource.disconnect();
+      this.activeVoiceSource = null;
+    }
+    if (this.ctx && this.musicGain && !this.muted && !this.musicMuted) {
+      this.musicGain.gain.setTargetAtTime(0.45 * this.savedMusicVolume, this.ctx.currentTime, 0.2);
+    }
+  }
+
+  private fetchAndDecodeVoice(clipId: string): Promise<AudioBuffer | null> {
+    const cached = this.voiceBuffers.get(clipId);
+    if (cached) return Promise.resolve(cached);
+
+    const lastFail = this.voiceFailed.get(clipId) ?? 0;
+    if (Date.now() - lastFail < 30000) return Promise.resolve(null);
+
+    const existing = this.voiceFetching.get(clipId);
+    if (existing) return existing;
+
+    const task = (async () => {
+      try {
+        const res = await fetch(`/api/voice/${encodeURIComponent(clipId)}`);
+        if (!res.ok) {
+          this.voiceFailed.set(clipId, Date.now());
+          return null;
+        }
+        const arr = await res.arrayBuffer();
+        if (!this.ctx) return null;
+        const decoded = await this.ctx.decodeAudioData(arr);
+        this.voiceBuffers.set(clipId, decoded);
+        return decoded;
+      } catch {
+        this.voiceFailed.set(clipId, Date.now());
+        return null;
+      } finally {
+        this.voiceFetching.delete(clipId);
+      }
+    })();
+
+    this.voiceFetching.set(clipId, task);
+    return task;
+  }
+
+  public preloadNepaliVoices(): void {
+    if (this.preloadStarted || this.muted || !this.ctx) return;
+    this.preloadStarted = true;
+
+    const restIds = NEPALI_VOICE_CLIPS.map((c) => c.id).filter(
+      (id) => !PRIORITY_PRELOAD_IDS.includes(id)
+    );
+    const orderedIds = [...PRIORITY_PRELOAD_IDS, ...restIds];
+
+    void (async () => {
+      // Load 2 clips at a time so server stays snappy & priority lines are instant
+      for (let i = 0; i < orderedIds.length; i += 2) {
+        if (this.muted) break;
+        const batch = orderedIds.slice(i, i + 2);
+        await Promise.all(batch.map((id) => this.fetchAndDecodeVoice(id)));
+      }
+    })();
+  }
+
+  public playNepaliVoice(
+    category: VoiceCategory,
+    opts?: { force?: boolean; cooldownMs?: number; delayMs?: number }
+  ): void {
+    if (this.muted || !this.ctx) return;
+    const force = opts?.force ?? false;
+    const cooldownMs = opts?.cooldownMs ?? 2400;
+    const delayMs = opts?.delayMs ?? 0;
+
+    const nowMs = performance.now();
+    if (!force && nowMs - this.lastVoiceAt < cooldownMs) return;
+
+    const candidates = getVoiceClipsByCategory(category);
+    if (candidates.length === 0) return;
+
+    const prevId = this.lastVoiceIdByCategory.get(category);
+    const readyCandidates = candidates.filter((c) => this.voiceBuffers.has(c.id));
+    const pool = readyCandidates.length > 0 ? readyCandidates : candidates;
+    const filtered = pool.length > 1 ? pool.filter((c) => c.id !== prevId) : pool;
+    const chosen = filtered[Math.floor(Math.random() * filtered.length)];
+
+    this.lastVoiceIdByCategory.set(category, chosen.id);
+    this.lastVoiceAt = nowMs;
+
+    const playBuffer = (buffer: AudioBuffer) => {
+      if (this.muted || !this.ctx) return;
+      if (force) {
+        this.stopVoice();
+      } else if (this.activeVoiceSource) {
+        return;
+      }
+
+      const source = this.ctx.createBufferSource();
+      const gain = this.ctx.createGain();
+      source.buffer = buffer;
+      gain.gain.value = 1.05;
+      source.connect(gain);
+      gain.connect(this.ctx.destination);
+
+      // Duck folk music slightly so spoken Nepali punchline is crystal clear
+      if (this.musicGain && !this.musicMuted) {
+        this.musicGain.gain.setTargetAtTime(0.14 * this.savedMusicVolume, this.ctx.currentTime, 0.08);
+      }
+
+      this.activeVoiceSource = source;
+      source.onended = () => {
+        if (this.activeVoiceSource === source) {
+          this.activeVoiceSource = null;
+          if (this.ctx && this.musicGain && !this.muted && !this.musicMuted) {
+            this.musicGain.gain.setTargetAtTime(
+              0.45 * this.savedMusicVolume,
+              this.ctx.currentTime,
+              0.25
+            );
+          }
+        }
+      };
+      source.start();
+    };
+
+    const existingBuf = this.voiceBuffers.get(chosen.id);
+    if (existingBuf) {
+      if (delayMs > 0) {
+        if (force && this.activeVoiceTimer !== null) {
+          window.clearTimeout(this.activeVoiceTimer);
+        }
+        this.activeVoiceTimer = window.setTimeout(() => {
+          this.activeVoiceTimer = null;
+          playBuffer(existingBuf);
+        }, delayMs);
+      } else {
+        playBuffer(existingBuf);
+      }
+      return;
+    }
+
+    // Warm up clip in background for instant playback next time (play immediately if forced)
+    void this.fetchAndDecodeVoice(chosen.id).then((buf) => {
+      if (buf && force) {
+        playBuffer(buf);
+      }
+    });
+  }
 
   public unlock(): void {
     if (this.muted) return;
@@ -78,15 +269,19 @@ export class SoundEngine {
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
+    this.preloadNepaliVoices();
   }
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (muted) {
+      this.clearCricketTimer();
+      this.stopVoice();
       this.stopEngine();
       this.stopMusic();
     } else if (!this.musicMuted && this.musicPlaying) {
       this.ensureMusicNodes();
+      this.preloadNepaliVoices();
     }
   }
 
@@ -105,14 +300,16 @@ export class SoundEngine {
 
   // ---- Nepali Folk Background Music (Bansuri flute + Madal drum + warm drone) ----
   public startMusic(volumeLevel = 0.85): void {
+    this.clearCricketTimer();
     this.musicVolume = volumeLevel;
+    this.savedMusicVolume = volumeLevel;
     this.musicPlaying = true;
     if (this.muted || this.musicMuted) return;
     this.unlock();
     if (!this.ctx) return;
 
     this.ensureMusicNodes();
-    if (this.musicGain) {
+    if (this.musicGain && !this.activeVoiceSource) {
       this.musicGain.gain.setTargetAtTime(0.45 * this.musicVolume, this.ctx.currentTime, 0.18);
     }
     if (this.musicTimer !== null) return;
@@ -124,7 +321,8 @@ export class SoundEngine {
 
   public setMusicDuck(volumeLevel: number): void {
     this.musicVolume = volumeLevel;
-    if (this.ctx && this.musicGain && !this.muted && !this.musicMuted) {
+    this.savedMusicVolume = volumeLevel;
+    if (this.ctx && this.musicGain && !this.muted && !this.musicMuted && !this.activeVoiceSource) {
       this.musicGain.gain.setTargetAtTime(0.45 * this.musicVolume, this.ctx.currentTime, 0.22);
     }
   }
@@ -436,6 +634,7 @@ export class SoundEngine {
 
   // ---- MEME: Start / Takeoff ("Let's go!" turbo chirp + skrrt!) ----
   public playMemeStart(): void {
+    this.clearCricketTimer();
     if (this.muted) return;
     this.unlock();
     if (!this.ctx) return;
@@ -610,11 +809,387 @@ export class SoundEngine {
     n.start(now);
   }
 
-  // ---- MEME: Squeaky Rubber Chicken Honk (when horn isn't upgraded!) ----
+  // ---- MEME: Metal Pipe Falling ("CLAAANG-tink-tink!") ----
+  public playMemeMetalPipe(volume = 0.2): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const partials = [
+      { f: 682, a: 0.45, d: 1.05 },
+      { f: 1143, a: 0.32, d: 0.92 },
+      { f: 1587, a: 0.28, d: 0.78 },
+      { f: 2295, a: 0.22, d: 0.68 },
+      { f: 3120, a: 0.16, d: 0.5 },
+      { f: 4180, a: 0.11, d: 0.38 },
+    ];
+    partials.forEach(({ f, a, d }) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.985, now + d);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(volume * a, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0006, now + d);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + d + 0.03);
+    });
+    // Metallic clang transient burst
+    const bufLen = Math.floor(this.ctx.sampleRate * 0.08);
+    const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufLen, 1.8);
+    const n = this.ctx.createBufferSource();
+    n.buffer = buf;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.value = 2400;
+    hp.Q.value = 2.5;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(volume * 0.9, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    n.connect(hp);
+    hp.connect(ng);
+    ng.connect(this.ctx.destination);
+    n.start(now);
+  }
+
+  // ---- MEME: Deep vocalized "BRUUUH" ----
+  public playMemeBruh(volume = 0.25): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const f1 = this.ctx.createBiquadFilter();
+    const f2 = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(118, now);
+    osc.frequency.exponentialRampToValueAtTime(84, now + 0.42);
+    osc2.type = 'sawtooth';
+    osc2.frequency.setValueAtTime(121, now);
+    osc2.frequency.exponentialRampToValueAtTime(86, now + 0.42);
+
+    // Formant glide simulating "b-r-u-h" vowel
+    f1.type = 'bandpass';
+    f1.Q.value = 3.2;
+    f1.frequency.setValueAtTime(290, now);
+    f1.frequency.exponentialRampToValueAtTime(520, now + 0.14);
+    f1.frequency.exponentialRampToValueAtTime(360, now + 0.44);
+
+    f2.type = 'bandpass';
+    f2.Q.value = 4.0;
+    f2.frequency.setValueAtTime(860, now);
+    f2.frequency.exponentialRampToValueAtTime(1060, now + 0.14);
+    f2.frequency.exponentialRampToValueAtTime(780, now + 0.44);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.035);
+    gain.gain.setValueAtTime(volume * 0.85, now + 0.26);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.48);
+
+    osc.connect(f1);
+    osc2.connect(f1);
+    osc.connect(f2);
+    f1.connect(gain);
+    f2.connect(gain);
+    gain.connect(this.ctx.destination);
+
+    osc.start(now);
+    osc2.start(now);
+    osc.stop(now + 0.5);
+    osc2.stop(now + 0.5);
+  }
+
+  // ---- MEME: Taco Bell / Church Bell "BONG!" ----
+  public playMemeTacoBellBong(volume = 0.22): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const freqs = [196, 392, 587.3, 466.16, 784];
+    freqs.forEach((f, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = idx === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(f, now);
+      const dur = idx === 0 ? 1.15 : 0.72 - idx * 0.08;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(volume / (idx * 0.7 + 1), now + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0006, now + dur);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.03);
+    });
+  }
+
+  // ---- MEME: Classic System Error "DUN!" Chord ----
+  public playMemeErrorChord(volume = 0.16): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Iconic dissonant alert chord
+    [311.13, 392.0, 466.16, 622.25].forEach((f) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const filt = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, now);
+      filt.type = 'lowpass';
+      filt.frequency.value = 1400;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(volume * 0.48, now + 0.01);
+      g.gain.setValueAtTime(volume * 0.35, now + 0.18);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.42);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.45);
+    });
+  }
+
+  // ---- MEME: Cartoon Banana Peel Slip ----
+  public playMemeSlip(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(1480, now + 0.08);
+    osc.frequency.exponentialRampToValueAtTime(340, now + 0.2);
+    osc.frequency.exponentialRampToValueAtTime(1120, now + 0.31);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.36);
+  }
+
+  // ---- MEME: Cheeky Rubber Duck "QUACK!" ----
+  public playMemeQuack(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const bp = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(390, now);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.14);
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1150, now);
+    bp.frequency.exponentialRampToValueAtTime(680, now + 0.14);
+    bp.Q.value = 3.6;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  // ---- MEME: Cheeky Short Whoopee Cushion "POOT!" ----
+  public playMemePoot(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const lfo = this.ctx.createOscillator();
+    const lg = this.ctx.createGain();
+    const filt = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(135, now);
+    osc.frequency.exponentialRampToValueAtTime(62, now + 0.24);
+    lfo.type = 'square';
+    lfo.frequency.setValueAtTime(22, now);
+    lfo.frequency.linearRampToValueAtTime(11, now + 0.24);
+    lg.gain.value = 28;
+    lfo.connect(lg);
+    lg.connect(osc.frequency);
+    filt.type = 'lowpass';
+    filt.frequency.value = 460;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    osc.connect(filt);
+    filt.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(now);
+    lfo.start(now);
+    osc.stop(now + 0.28);
+    lfo.stop(now + 0.28);
+  }
+
+  // ---- MEME: Cash Register "CHA-CHING!" ----
+  public playMemeChaChing(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    [1318.5, 2093.0, 2637.0].forEach((f, idx) => {
+      if (!this.ctx) return;
+      const t = now + idx * 0.032;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.12 / (idx * 0.35 + 1), t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0006, t + 0.42);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.45);
+    });
+  }
+
+  // ---- MEME: Quick "Wait What?!" / Anime "HUH?" chirp ----
+  public playMemeWaitWhat(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(760, now + 0.09);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.14);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.16, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  }
+
+  // ---- MEME: Dramatic Violin Screech (plot twist / emotional shock!) ----
+  public playMemeViolinScreech(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    [659.25, 698.46, 987.77].forEach((f, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const vib = this.ctx.createOscillator();
+      const vg = this.ctx.createGain();
+      const filt = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f * 0.94, now);
+      osc.frequency.exponentialRampToValueAtTime(f, now + 0.08);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.88, now + 0.52);
+      vib.frequency.value = 18 + i * 2;
+      vg.gain.value = 12;
+      vib.connect(vg);
+      vg.connect(osc.frequency);
+      filt.type = 'bandpass';
+      filt.frequency.value = 1600;
+      filt.Q.value = 1.6;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.075, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.54);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      vib.start(now);
+      osc.stop(now + 0.56);
+      vib.stop(now + 0.56);
+    });
+    window.setTimeout(() => this.playChickPeep(), 460);
+  }
+
+  // ---- MEME: Disappointed Cartoon Foghorn ("WAAAH-WOOOH") ----
+  private playMemeFoghorn(delay = 0): void {
+    if (!this.ctx || this.muted) return;
+    const base = this.ctx.currentTime + delay;
+    [
+      { f1: 110, f2: 102, t: 0, d: 0.48 },
+      { f1: 104, f2: 82, t: 0.52, d: 0.72 },
+    ].forEach(({ f1, f2, t, d }) => {
+      if (!this.ctx) return;
+      [1, 1.498, 2.01].forEach((mult, idx) => {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const filt = this.ctx.createBiquadFilter();
+        const g = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(f1 * mult, base + t);
+        osc.frequency.linearRampToValueAtTime(f2 * mult, base + t + d);
+        filt.type = 'lowpass';
+        filt.frequency.setValueAtTime(520, base + t);
+        filt.frequency.linearRampToValueAtTime(240, base + t + d);
+        g.gain.setValueAtTime(0.001, base + t);
+        g.gain.linearRampToValueAtTime(0.1 / (idx * 0.5 + 1), base + t + 0.04);
+        g.gain.exponentialRampToValueAtTime(0.0008, base + t + d);
+        osc.connect(filt);
+        filt.connect(g);
+        g.connect(this.ctx.destination);
+        osc.start(base + t);
+        osc.stop(base + t + d + 0.04);
+      });
+    });
+  }
+
+  // ---- MEME: Awkward Silent-Comedy Crickets ----
+  private playMemeCrickets(delayMs = 1550): void {
+    this.clearCricketTimer();
+    this.cricketTimer = window.setTimeout(() => {
+      if (!this.ctx || this.muted) return;
+      const now = this.ctx.currentTime;
+      for (let chirp = 0; chirp < 3; chirp++) {
+        for (let pulse = 0; pulse < 3; pulse++) {
+          const t = now + chirp * 0.58 + pulse * 0.042;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(4150 + (chirp % 2) * 110, t);
+          g.gain.setValueAtTime(0.001, t);
+          g.gain.linearRampToValueAtTime(0.032, t + 0.008);
+          g.gain.exponentialRampToValueAtTime(0.0008, t + 0.034);
+          osc.connect(g);
+          g.connect(this.ctx.destination);
+          osc.start(t);
+          osc.stop(t + 0.038);
+        }
+      }
+    }, delayMs);
+  }
+
+  // ---- MEME: Squeaky Rubber Chicken / Quack Honk (when horn isn't upgraded!) ----
   public playMemeRubberChicken(): void {
     if (this.muted) return;
     this.unlock();
     if (!this.ctx) return;
+    if (Math.random() < 0.42) {
+      this.playMemeQuack();
+      return;
+    }
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const lfo = this.ctx.createOscillator();
@@ -650,11 +1225,16 @@ export class SoundEngine {
     lfo.stop(now + 0.32);
   }
 
-  // ---- MEME: Classic "WHOA / UH-OH!" Slide Whistle (egg flying out!) ----
+  // ---- MEME: Classic "WHOA / UH-OH!" Slide Whistle or "Wait What?!" (egg flying out!) ----
   public playMemeEggAir(): void {
     if (this.muted) return;
     this.unlock();
     if (!this.ctx) return;
+    if (!this.canPlayMemeSting(380)) return;
+    if (Math.random() < 0.38) {
+      this.playMemeWaitWhat();
+      return;
+    }
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -670,11 +1250,15 @@ export class SoundEngine {
     osc.stop(now + 0.28);
   }
 
-  // ---- MEME: "DUN-DUN-DUUUN!" Dramatic Plot Twist + Chick Peeps ----
+  // ---- MEME: "DUN-DUN-DUUUN!" or Dramatic Violin Screech + Chick Peeps ----
   public playMemePlotTwistHatch(): void {
     if (this.muted) return;
     this.unlock();
     if (!this.ctx) return;
+    if (Math.random() < 0.4) {
+      this.playMemeViolinScreech();
+      return;
+    }
     const now = this.ctx.currentTime;
     const stabs = [
       { f: 196.0, t: 0, d: 0.14 }, // G3
@@ -899,7 +1483,7 @@ export class SoundEngine {
     hit.start(now);
     hit.stop(now + 0.045);
 
-    // Shimmering heroic sparkle arpeggio
+    // Shimmering heroic sparkle arpeggio + celebratory Cha-Ching coin ring!
     const notes = [659.25, 783.99, 1046.5, 1318.5];
     notes.forEach((freq, idx) => {
       if (!this.ctx) return;
@@ -915,6 +1499,7 @@ export class SoundEngine {
       osc.start(t);
       osc.stop(t + 0.24);
     });
+    window.setTimeout(() => this.playMemeChaChing(), 110);
   }
 
   // ---- MEME: Egg Break (crack + rotating Vine Boom / Oof / Womp-Womp!) ----
@@ -944,14 +1529,24 @@ export class SoundEngine {
     gain.connect(this.ctx.destination);
     noise.start(now);
 
-    // Rotating hilarious meme fail sting!
-    const pick = Math.floor(Math.random() * 3);
+    // Rotating hilarious viral meme fail sting (never repeats twice in a row!)
+    let pick = Math.floor(Math.random() * 6);
+    if (pick === this.lastEggBreakPick) pick = (pick + 1) % 6;
+    this.lastEggBreakPick = pick;
+    this.lastMemeStingAt = performance.now();
+
     if (pick === 0) {
-      this.playMemeVineBoom(0.26);
+      this.playMemeVineBoom(0.28);
     } else if (pick === 1) {
-      this.playOof();
+      this.playMemeBruh(0.27);
+    } else if (pick === 2) {
+      this.playMemeMetalPipe(0.19);
+    } else if (pick === 3) {
+      this.playMemeTacoBellBong(0.22);
+    } else if (pick === 4) {
+      this.playMemeErrorChord(0.17);
     } else {
-      // Quick double "womp-womp!"
+      // Quick double "OOF + womp-womp!"
       this.playOof();
       window.setTimeout(() => {
         if (!this.ctx || this.muted) return;
@@ -1085,9 +1680,22 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.13);
 
-    // Layer bouncy cartoon boing on medium/big bumps!
-    if (strength > 0.72) {
-      this.playMemeBoing(Math.min(1.25, strength * 0.82));
+    // Layer varied funny meme sound on medium/big bumps (with anti-spam cooldown)!
+    if (strength > 0.72 && this.canPlayMemeSting(520)) {
+      let pick = Math.floor(Math.random() * 5);
+      if (pick === this.lastBumpPick) pick = (pick + 1) % 5;
+      this.lastBumpPick = pick;
+      if (pick === 0) {
+        this.playMemeBoing(Math.min(1.25, strength * 0.82));
+      } else if (pick === 1) {
+        this.playMemeSlip();
+      } else if (pick === 2) {
+        this.playMemeVineBoom(0.18);
+      } else if (pick === 3) {
+        this.playMemePoot();
+      } else {
+        this.playMemeTacoBellBong(0.14);
+      }
     }
   }
 
@@ -1111,8 +1719,9 @@ export class SoundEngine {
       osc.start(t);
       osc.stop(t + 0.38);
     });
-    // Celebratory mini airhorn pop!
-    window.setTimeout(() => this.playHorn(), 280);
+    // Celebratory cash register CHA-CHING + mini airhorn pop!
+    window.setTimeout(() => this.playMemeChaChing(), 190);
+    window.setTimeout(() => this.playHorn(), 360);
   }
 
   public playUpgradeBuy(): void {
@@ -1161,7 +1770,62 @@ export class SoundEngine {
     sg.connect(this.ctx.destination);
     sn.start(now);
 
-    // Classic sad trombone sting right after the scratch, then awkward silence!
-    this.playSadTrombone(0.18);
+    // Classic sad trombone or disappointed foghorn sting right after the scratch, then awkward crickets!
+    if (Math.random() < 0.45) {
+      this.playMemeFoghorn(0.18);
+    } else {
+      this.playSadTrombone(0.18);
+    }
+    this.playMemeCrickets(1650);
+  }
+
+  public playWindGustCue(): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const dur = 1.1;
+    const bufferSize = Math.floor(this.ctx.sampleRate * dur);
+    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(280, now);
+    filter.frequency.exponentialRampToValueAtTime(620, now + dur * 0.45);
+    filter.frequency.exponentialRampToValueAtTime(240, now + dur);
+    filter.Q.value = 1.8;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.055, now + dur * 0.35);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    noise.start(now);
+
+    // Subtle comedic shiver-whistle on strong mountain wind gusts
+    if (Math.random() < 0.6) {
+      const howl = this.ctx.createOscillator();
+      const hg = this.ctx.createGain();
+      howl.type = 'sine';
+      howl.frequency.setValueAtTime(340, now + 0.1);
+      howl.frequency.exponentialRampToValueAtTime(640, now + 0.55);
+      howl.frequency.exponentialRampToValueAtTime(290, now + 1.05);
+      hg.gain.setValueAtTime(0.001, now + 0.1);
+      hg.gain.linearRampToValueAtTime(0.04, now + 0.45);
+      hg.gain.exponentialRampToValueAtTime(0.0008, now + 1.08);
+      howl.connect(hg);
+      hg.connect(this.ctx.destination);
+      howl.start(now + 0.1);
+      howl.stop(now + 1.1);
+    }
   }
 }

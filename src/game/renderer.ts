@@ -63,6 +63,8 @@ export interface RenderState {
   hornWaves: HornWave[];
   isLoadingEggs: boolean;
   isCelebrating: boolean;
+  mistLevel: number;
+  windStrength: number;
 }
 
 const SKY_THEMES = {
@@ -233,6 +235,11 @@ export function renderScene(
     isWarmEvening ? 'rgba(56, 68, 42, 0.7)' : 'rgba(54, 84, 46, 0.65)'
   );
 
+  // Soft billowing Himalayan mountain mist banks drifting across midground valleys
+  if (s.mistLevel > 0.04) {
+    drawMountainMistLayer(ctx, width, height, s.camX * 0.16, s.time, s.mistLevel, false, isWarmEvening);
+  }
+
   // World coordinate transform (balanced for mobile landscape sky headroom!)
   ctx.save();
   const originX = width * 0.34 - s.camX + s.shakeX;
@@ -242,16 +249,16 @@ export function renderScene(
   const viewLeft = s.camX - width * 0.45 - 240;
   const viewRight = s.camX + width * 0.78 + 260;
 
-  // 4. Prayer flags behind road
+  // 4. Prayer flags behind road (react dynamically to wind gusts!)
   for (const span of s.world.flags) {
     if (span.x2 < viewLeft || span.x1 > viewRight) continue;
-    drawPrayerFlags(ctx, s.world, span, s.time);
+    drawPrayerFlags(ctx, s.world, span, s.time, s.windStrength);
   }
 
   // 5. Roadside props (trees, marigolds, haystacks, chortens, meme signboards)
   for (const prop of s.world.props) {
     if (prop.x < viewLeft || prop.x > viewRight) continue;
-    drawRoadsideProp(ctx, s.world, prop, s.time, s.lang);
+    drawRoadsideProp(ctx, s.world, prop, s.time, s.lang, s.windStrength);
   }
 
   // 6. Start Tea Shop (चिया पसल) & Finish Customer House (ग्राहकको घर)
@@ -316,6 +323,110 @@ export function renderScene(
 
   // 15. Floating comedy callouts
   drawCallouts(ctx, s.callouts);
+
+  ctx.restore();
+
+  // 16. Foreground drifting mist veil & crisp wind gust streaks/leaves in screen space
+  if (s.mistLevel > 0.05) {
+    drawMountainMistLayer(ctx, width, height, s.camX * 0.42, s.time, s.mistLevel, true, isWarmEvening);
+  }
+  if (Math.abs(s.windStrength) > 0.18) {
+    drawWindGustStreaks(ctx, width, height, s.time, s.windStrength);
+  }
+}
+
+function drawMountainMistLayer(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scrollX: number,
+  time: number,
+  mistLevel: number,
+  foreground: boolean,
+  isWarmEvening: boolean
+): void {
+  ctx.save();
+  const alphaBase = Math.min(1, mistLevel) * (foreground ? 0.28 : 0.46);
+  const rgb = isWarmEvening ? '242, 224, 206' : '226, 236, 240';
+
+  if (foreground) {
+    // Soft luminous atmospheric haze across screen edges without obscuring the scooter road
+    const veil = ctx.createLinearGradient(0, 0, 0, height);
+    veil.addColorStop(0, `rgba(${rgb}, ${alphaBase * 0.92})`);
+    veil.addColorStop(0.55, `rgba(${rgb}, ${alphaBase * 0.35})`);
+    veil.addColorStop(1, `rgba(${rgb}, ${alphaBase * 0.55})`);
+    ctx.fillStyle = veil;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // Rolling mist cloud banks
+  const bankCount = foreground ? 4 : 6;
+  const span = width + 520;
+  for (let i = 0; i < bankCount; i++) {
+    const speed = foreground ? 28 + i * 7 : 12 + i * 4;
+    const rawX = ((i * 280 - scrollX + time * speed) % span + span) % span - 260;
+    const yBase = foreground ? height * (0.28 + (i % 3) * 0.24) : height * (0.42 + (i % 3) * 0.1);
+    const rx = foreground ? 220 + (i % 2) * 90 : 190 + (i % 3) * 70;
+    const ry = foreground ? 64 + (i % 2) * 24 : 52 + (i % 2) * 22;
+
+    const grad = ctx.createRadialGradient(rawX, yBase, 10, rawX, yBase, rx);
+    grad.addColorStop(0, `rgba(${rgb}, ${alphaBase * 0.95})`);
+    grad.addColorStop(0.55, `rgba(${rgb}, ${alphaBase * 0.45})`);
+    grad.addColorStop(1, `rgba(${rgb}, 0)`);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(rawX, yBase, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawWindGustStreaks(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  time: number,
+  windStrength: number
+): void {
+  const dir = windStrength >= 0 ? 1 : -1;
+  const mag = Math.min(1, Math.abs(windStrength));
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  // Sweeping translucent wind ribbons
+  const streakCount = Math.round(5 + mag * 7);
+  for (let i = 0; i < streakCount; i++) {
+    const speed = (280 + (i % 4) * 90) * (0.65 + mag * 0.9);
+    const span = width + 260;
+    const sx = (((i * 213 + time * speed * dir) % span) + span) % span - 130;
+    const sy = height * (0.12 + ((i * 37) % 72) / 100) + Math.sin(time * 2.8 + i) * 14;
+    const len = 55 + (i % 3) * 42 * (0.6 + mag * 0.7);
+    const alpha = (0.18 + mag * 0.28) * (0.55 + Math.sin(time * 3.1 + i * 2) * 0.45);
+
+    ctx.strokeStyle = `rgba(248, 250, 245, ${alpha})`;
+    ctx.lineWidth = 1.4 + mag * 1.1;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.quadraticCurveTo(sx + len * 0.5 * dir, sy - 6 * Math.sin(i + time * 4), sx + len * dir, sy + 2);
+    ctx.stroke();
+  }
+
+  // Tumbling highland leaves/petals blown across screen
+  const leafCount = Math.round(4 + mag * 6);
+  for (let i = 0; i < leafCount; i++) {
+    const speed = (170 + (i % 3) * 65) * (0.6 + mag * 0.9);
+    const span = width + 140;
+    const lx = (((i * 191 + time * speed * dir) % span) + span) % span - 70;
+    const ly = height * (0.16 + ((i * 53) % 68) / 100) + Math.sin(time * 4.2 + i * 1.7) * 20;
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(time * 5 * dir + i);
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(218, 92, 68, 0.75)' : 'rgba(104, 148, 72, 0.72)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 4.5, 2.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   ctx.restore();
 }
@@ -513,7 +624,8 @@ function drawPrayerFlags(
   ctx: CanvasRenderingContext2D,
   world: WorldLayout,
   span: PrayerFlagSpan,
-  time: number
+  time: number,
+  windStrength: number
 ): void {
   const y1 = getHillHeight(world, span.x1);
   const y2 = getHillHeight(world, span.x2);
@@ -540,21 +652,23 @@ function drawPrayerFlags(
   ctx.quadraticCurveTo(midX, sagY, span.x2, top2 + 4);
   ctx.stroke();
 
-  // Fluttering cloth flags
+  // Fluttering cloth flags (billow noticeably harder in Himalayan wind gusts!)
   const count = 16;
+  const windBias = windStrength * 9;
+  const windFreq = 4.5 + Math.abs(windStrength) * 6.5;
   for (let i = 1; i < count; i++) {
     const t = i / count;
     const inv = 1 - t;
     const fx = inv * inv * span.x1 + 2 * inv * t * midX + t * t * span.x2;
     const fy = inv * inv * (top1 + 4) + 2 * inv * t * sagY + t * t * (top2 + 4);
-    const flutter = Math.sin(time * 4.5 + i * 0.7 + span.x1 * 0.01) * 4;
+    const flutter = windBias + Math.sin(time * windFreq + i * 0.7 + span.x1 * 0.01) * (4 + Math.abs(windStrength) * 4);
 
     ctx.fillStyle = PRAYER_FLAG_COLORS[i % PRAYER_FLAG_COLORS.length];
     ctx.beginPath();
     ctx.moveTo(fx - 5, fy);
     ctx.lineTo(fx + 5, fy);
-    ctx.lineTo(fx + 5 + flutter, fy + 15);
-    ctx.lineTo(fx - 5 + flutter * 0.7, fy + 14);
+    ctx.lineTo(fx + 5 + flutter, fy + 15 - Math.abs(windStrength) * 4);
+    ctx.lineTo(fx - 5 + flutter * 0.7, fy + 14 - Math.abs(windStrength) * 3);
     ctx.closePath();
     ctx.fill();
   }
@@ -565,7 +679,8 @@ function drawRoadsideProp(
   world: WorldLayout,
   prop: RoadsideProp,
   time: number,
-  lang: Language
+  lang: Language,
+  windStrength: number
 ): void {
   const y = getHillHeight(world, prop.x);
   ctx.save();
@@ -573,10 +688,10 @@ function drawRoadsideProp(
   ctx.scale(prop.scale, prop.scale);
 
   if (prop.kind === 'tree') {
-    // Hillside pine / banyan
+    // Hillside pine / banyan leaning gently with live wind gusts
     ctx.fillStyle = '#5a3e28';
     ctx.fillRect(-5, -52, 10, 56);
-    const sway = Math.sin(time * 1.4 + prop.x * 0.02) * 2.5;
+    const sway = windStrength * 11 + Math.sin(time * (1.4 + Math.abs(windStrength) * 2.2) + prop.x * 0.02) * (2.5 + Math.abs(windStrength) * 3.5);
     if (prop.variant === 0) {
       ctx.fillStyle = '#3f6d3e';
       ctx.beginPath();

@@ -13,6 +13,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Music,
+  Wind,
+  CloudFog,
 } from 'lucide-react';
 import { SoundEngine } from './game/audio';
 import { fmtNum, fmtRupees, getLevelConfig, STRINGS, UPGRADE_DEFS } from './game/data';
@@ -51,6 +53,9 @@ const INITIAL_HUD: HudSnapshot = {
   hasHatchWarning: false,
   level: getLevelConfig(1),
   comboFlash: 0,
+  weather: 'clear',
+  mistLevel: 0,
+  windStrength: 0,
 };
 
 export default function App() {
@@ -677,6 +682,22 @@ export default function App() {
                   <span>{lang === 'ne' ? 'टिप' : 'Tip'}</span>
                   <span className="font-bold text-[#a7f3a0]">+{fmtRupees(hud.liveTipEstimate, lang)}</span>
                 </div>
+                {(hud.mistLevel > 0.25 || Math.abs(hud.windStrength) > 0.28) && (
+                  <div className="hidden sm:flex items-center gap-2 text-[11px] font-semibold border-l border-white/15 pl-3 text-[#dbeeff]">
+                    {hud.mistLevel > 0.25 && (
+                      <span className="flex items-center gap-1 whitespace-nowrap">
+                        <CloudFog className="w-3.5 h-3.5 text-[#cfe4f2]" />
+                        {lang === 'ne' ? 'कुहिरो' : 'Mist'}
+                      </span>
+                    )}
+                    {Math.abs(hud.windStrength) > 0.28 && (
+                      <span className="flex items-center gap-1 whitespace-nowrap text-[#ffe3a3]">
+                        <Wind className="w-3.5 h-3.5" />
+                        {hud.windStrength >= 0 ? '→' : '←'}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Center HUD: Timer & compact route progress bar */}
@@ -742,6 +763,7 @@ export default function App() {
                 </span>
               </div>
             )}
+
           </div>
 
           {/* Ergonomic Two-Thumb Playing Controls (spacious left/right corners for mobile landscape & desktop) */}
@@ -973,6 +995,7 @@ export default function App() {
                   +{fmtRupees(summary.totalEarned, lang)}
                 </span>
               </div>
+
             </div>
 
             <div className="px-6 py-4 bg-[#efe7d8] border-t border-[#e2d8c5] flex flex-wrap items-center justify-between gap-2.5">

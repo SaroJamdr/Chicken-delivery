@@ -16,6 +16,7 @@ import {
   Particle,
   RoundSummary,
   UpgradeLevels,
+  WeatherType,
 } from './types';
 
 export interface EngineCallbacks {
@@ -101,6 +102,15 @@ export class ChickenDeliveryEngine {
   private exhaustTimer = 0;
   private nearFinishMemeShown = false;
   private wheelieMemeCooldown = 0;
+
+  // Dynamic Himalayan weather state
+  private weather: WeatherType = 'clear';
+  private mistLevel = 0;
+  private targetMist = 0;
+  private windStrength = 0; // -1 headwind .. +1 tailwind
+  private targetWind = 0;
+  private weatherTimer = 9;
+  private weatherMemeCooldown = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -221,6 +231,29 @@ export class ChickenDeliveryEngine {
     this.hitstopTimer = 0;
     this.nearFinishMemeShown = false;
     this.wheelieMemeCooldown = 0;
+
+    // Seed initial weather matching the stage mood
+    if (level.skyTheme === 'breeze') {
+      this.weather = 'gust';
+      this.targetMist = 0.12;
+      this.targetWind = 0.55;
+      this.windStrength = 0.25;
+      this.mistLevel = 0.08;
+    } else if (level.skyTheme === 'morning' || level.skyTheme === 'twilight') {
+      this.weather = 'mist';
+      this.targetMist = 0.55;
+      this.targetWind = -0.18;
+      this.mistLevel = 0.28;
+      this.windStrength = 0;
+    } else {
+      this.weather = 'clear';
+      this.targetMist = 0;
+      this.targetWind = 0.12;
+      this.mistLevel = 0;
+      this.windStrength = 0;
+    }
+    this.weatherTimer = 9 + Math.random() * 5;
+    this.weatherMemeCooldown = 14;
   }
 
   public getLoadedCount(): number {
@@ -303,6 +336,7 @@ export class ChickenDeliveryEngine {
     }
     this.setState('PLAYING');
     this.sound.playMemeStart();
+    this.sound.playNepaliVoice('start', { delayMs: 260, cooldownMs: 800 });
     this.pushHud();
     return true;
   }
@@ -338,6 +372,7 @@ export class ChickenDeliveryEngine {
     }
 
     this.sound.playHorn();
+    this.sound.playNepaliVoice('horn', { cooldownMs: 4200, delayMs: 220 });
     const range = 270 + hornLvl * 115;
     this.hornWaves.push({
       x: this.scooter.x + 42,
@@ -429,6 +464,7 @@ export class ChickenDeliveryEngine {
         caught = true;
 
         this.sound.playCatch();
+        this.sound.playNepaliVoice('catch', { force: true, delayMs: 80 });
         this.addCallout(
           egg.wx,
           egg.wy - 26,
@@ -514,6 +550,7 @@ export class ChickenDeliveryEngine {
       return;
     }
 
+    this.updateWeather(dt);
     this.updateScooterPhysics(dt);
     this.updateBridges(dt);
     this.updatePotholes();
@@ -579,6 +616,51 @@ export class ChickenDeliveryEngine {
     this.scooter.susOffset = Math.max(-10, Math.min(10, this.scooter.susOffset));
   }
 
+  private updateWeather(dt: number): void {
+    this.weatherTimer -= dt;
+    if (this.weatherMemeCooldown > 0) this.weatherMemeCooldown -= dt;
+
+    if (this.weatherTimer <= 0) {
+      const options: WeatherType[] = ['clear', 'mist', 'gust', 'mist_gust'];
+      const nextChoices = options.filter((w) => w !== this.weather);
+      const next = nextChoices[Math.floor(Math.random() * nextChoices.length)];
+      this.weather = next;
+      this.weatherTimer = 10 + Math.random() * 6;
+
+      if (next === 'clear') {
+        this.targetMist = 0;
+        this.targetWind = (Math.random() - 0.5) * 0.22;
+      } else if (next === 'mist') {
+        this.targetMist = 0.58 + Math.random() * 0.3;
+        this.targetWind = (Math.random() - 0.5) * 0.26;
+      } else if (next === 'gust') {
+        this.targetMist = 0.08 + Math.random() * 0.14;
+        const dir = Math.random() > 0.45 ? 1 : -1;
+        this.targetWind = dir * (0.58 + Math.random() * 0.34);
+        this.sound.playWindGustCue();
+        if (this.weatherMemeCooldown <= 0) {
+          this.weatherMemeCooldown = 18;
+          this.sound.playNepaliVoice('weather_gust', { cooldownMs: 5000, delayMs: 180 });
+        }
+      } else {
+        this.targetMist = 0.52 + Math.random() * 0.3;
+        const dir = Math.random() > 0.5 ? 1 : -1;
+        this.targetWind = dir * (0.52 + Math.random() * 0.36);
+        this.sound.playWindGustCue();
+      }
+    }
+
+    // Subtle organic breathing modulation on active wind gusts
+    const gustPulse =
+      this.weather === 'gust' || this.weather === 'mist_gust'
+        ? Math.sin(this.time * 1.45) * 0.18 + Math.sin(this.time * 0.65) * 0.12
+        : Math.sin(this.time * 0.7) * 0.05;
+    const effectiveTargetWind = Math.max(-1, Math.min(1, this.targetWind + gustPulse));
+
+    this.mistLevel += (this.targetMist - this.mistLevel) * Math.min(1, dt * 0.65);
+    this.windStrength += (effectiveTargetWind - this.windStrength) * Math.min(1, dt * 1.15);
+  }
+
   private updateBasketEggsIdle(dt: number): void {
     for (const egg of this.eggs) {
       if (egg.state !== 'basket' && egg.state !== 'hatched_basket') continue;
@@ -631,11 +713,16 @@ export class ChickenDeliveryEngine {
           sc.vx -= 140 * dt;
         }
       } else {
-        // Rolling friction
-        sc.vx *= Math.max(0, 1 - dt * 1.45);
+        // Rolling friction (slightly slipperier on cool damp misty tarmac!)
+        const dampFriction = 1.45 - this.mistLevel * 0.35;
+        sc.vx *= Math.max(0, 1 - dt * dampFriction);
       }
+      // Gentle mountain wind push / tailwind boost
+      sc.vx += this.windStrength * 44 * dt;
     } else {
       sc.vx *= Math.max(0, 1 - dt * 0.25);
+      // Stronger cross-gust effect while airborne over crests
+      sc.vx += this.windStrength * 78 * dt;
     }
 
     sc.vx = Math.max(maxReverse, Math.min(maxSpeed, sc.vx));
@@ -683,10 +770,10 @@ export class ChickenDeliveryEngine {
 
     if (sc.grounded) {
       const restore = (targetSlope - sc.angle) * (12.5 * stability);
-      sc.angVel += (restore + leanTorque + gasWheelieTorque + brakeDiveTorque) * dt;
+      sc.angVel += (restore + leanTorque + gasWheelieTorque + brakeDiveTorque + this.windStrength * 0.28) * dt;
       sc.angVel *= Math.max(0, 1 - dt * (6.2 + helmetLvl * 0.8));
     } else {
-      sc.angVel += (leanTorque * 0.85 + gasWheelieTorque * 0.6) * dt;
+      sc.angVel += (leanTorque * 0.85 + gasWheelieTorque * 0.6 + this.windStrength * 0.48) * dt;
       sc.angVel *= Math.max(0, 1 - dt * 1.4);
     }
 
@@ -792,7 +879,15 @@ export class ChickenDeliveryEngine {
         this.shakeMag = Math.max(this.shakeMag, 6.5 * speedRatio * susAbsorb);
         this.sound.playBump(1.0 * speedRatio);
         if (speedRatio > 0.95) {
-          this.sound.playMemeVineBoom(0.18);
+          const heavyPick = Math.random();
+          if (heavyPick < 0.35) {
+            this.sound.playMemeMetalPipe(0.15);
+          } else if (heavyPick < 0.7) {
+            this.sound.playMemeBruh(0.2);
+          } else {
+            this.sound.playMemeVineBoom(0.18);
+          }
+          this.sound.playNepaliVoice('pothole', { cooldownMs: 3600, delayMs: 120 });
         }
         this.spawnDust(p.x, getGroundHeight(this.world, p.x), 8);
 
@@ -835,9 +930,15 @@ export class ChickenDeliveryEngine {
           dog.vy = -270;
           dog.hitCooldown = 1.5;
 
-          // Iconic wooden BONK + cartoon dog yelp!
+          // Iconic wooden BONK + cartoon dog yelp (plus occasional silly extra sting)!
           this.sound.playMemeBonk();
+          if (Math.random() < 0.35) {
+            this.sound.playMemeMetalPipe(0.14);
+          } else if (Math.random() < 0.5) {
+            this.sound.playMemeQuack();
+          }
           this.sound.playDogBark(true);
+          this.sound.playNepaliVoice('dog_hit', { force: true, delayMs: 90 });
           sc.vy -= 210 * susAbsorb;
           sc.angVel -= 2.9 * susAbsorb;
           sc.susVel += 240 * susAbsorb;
@@ -888,8 +989,9 @@ export class ChickenDeliveryEngine {
             egg.hatchProgress = 0;
             egg.bvy -= 145;
             egg.bvx += (Math.random() - 0.5) * 70;
-            // Dramatic DUN-DUN-DUUN plot twist + chick peep!
+            // Dramatic DUN-DUN-DUUN or violin screech plot twist + chick peep!
             this.sound.playMemePlotTwistHatch();
+            this.sound.playNepaliVoice('hatch', { force: true, delayMs: 320 });
             // Burst eggshell fragments!
             for (let i = 0; i < 8; i++) {
               this.particles.push({
@@ -938,8 +1040,9 @@ export class ChickenDeliveryEngine {
         const inertiaFactor = 0.24 * (1 - basketLvl * 0.14);
         const ax = localGravX - (accelX * cos + accelY * sin) * inertiaFactor;
         const ay = localGravY - (-accelX * sin + accelY * cos) * inertiaFactor;
+        const windEggForce = this.windStrength * 52 * (1 - basketLvl * 0.14);
 
-        egg.bvx += ax * dt;
+        egg.bvx += (ax + windEggForce) * dt;
         egg.bvy += ay * dt;
         // Basket bed friction
         egg.bvx *= Math.max(0, 1 - dt * (egg.by >= -1 ? 4.2 : 0.8));
@@ -995,8 +1098,9 @@ export class ChickenDeliveryEngine {
           this.sound.playMemeEggAir();
         }
       } else if (egg.state === 'air' || egg.state === 'hatched_air') {
-        // Airborne projectile physics (slightly floatier gravity so wing-catches feel heroic!)
+        // Airborne projectile physics (slightly floatier gravity + wind gust drift!)
         egg.wvy += 510 * dt;
+        egg.wvx += this.windStrength * 88 * dt;
         egg.wx += egg.wvx * dt;
         egg.wy += egg.wvy * dt;
         egg.angle += egg.angVel * dt;
@@ -1055,6 +1159,7 @@ export class ChickenDeliveryEngine {
     egg.state = 'broken';
     this.eggsBroken++;
     this.sound.playEggBreak();
+    this.sound.playNepaliVoice('egg_break', { force: true, delayMs: 90 });
     this.shakeMag = Math.max(this.shakeMag, 8);
     this.hitstopTimer = 0.04;
 
@@ -1087,6 +1192,7 @@ export class ChickenDeliveryEngine {
   private completeRound(): void {
     this.setState('ROUND_SUMMARY');
     this.sound.playWinFanfare();
+    this.sound.playNepaliVoice('win', { force: true, delayMs: 360 });
 
     const eggsDelivered = this.eggs.filter((e) => e.state === 'basket' || e.state === 'air').length;
     const chicksDelivered = this.eggs.filter((e) => e.state === 'hatched_basket' || e.state === 'hatched_air').length;
@@ -1140,6 +1246,10 @@ export class ChickenDeliveryEngine {
 
   private triggerGameOver(reason: FailReason): void {
     this.setState('GAME_OVER');
+    this.sound.playNepaliVoice(reason === 'time' ? 'gameover_time' : 'gameover_eggs', {
+      force: true,
+      delayMs: 560,
+    });
     this.callbacks.onGameOver(reason, this.eggsBroken, this.level.timeLimit - this.timeRemaining);
   }
 
@@ -1273,6 +1383,8 @@ export class ChickenDeliveryEngine {
       hornWaves: this.hornWaves,
       isLoadingEggs: this.state === 'LOADING_EGGS',
       isCelebrating: this.state === 'ROUND_SUMMARY',
+      mistLevel: this.mistLevel,
+      windStrength: this.windStrength,
     });
   }
 
@@ -1305,6 +1417,9 @@ export class ChickenDeliveryEngine {
       hasHatchWarning,
       level: this.level,
       comboFlash: this.comboFlash,
+      weather: this.weather,
+      mistLevel: this.mistLevel,
+      windStrength: this.windStrength,
     });
   }
 

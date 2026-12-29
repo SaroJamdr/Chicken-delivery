@@ -41,7 +41,7 @@ export function GameOverOverlay({
       : STRINGS.failEggs[lang];
 
   return (
-    <div className="absolute inset-0 z-50 flex flex-row items-center justify-center gap-5 sm:gap-8 bg-[#181614] text-[#f7f0e2] overflow-hidden p-4 sm:p-6">
+    <div className="absolute inset-0 z-50 flex flex-row items-center justify-center gap-4 sm:gap-7 bg-[#181614] text-[#f7f0e2] overflow-hidden p-3 sm:p-6">
       {/* Subtle drifting stray feather across silent frame */}
       <svg
         viewBox="0 0 60 28"
@@ -58,7 +58,7 @@ export function GameOverOverlay({
       </svg>
 
       {/* Deadpan close-up chicken portrait staring straight at the camera */}
-      <div className="relative h-[68%] max-h-[320px] aspect-square shrink-0 rounded-2xl overflow-hidden shadow-2xl border border-[#3a332d] bg-[#2a241f]">
+      <div className="relative h-[62%] sm:h-[68%] max-h-[300px] aspect-square shrink-0 rounded-2xl overflow-hidden shadow-2xl border border-[#3a332d] bg-[#2a241f]">
         {!imgFailed ? (
           <>
             <img
@@ -95,32 +95,32 @@ export function GameOverOverlay({
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#181614]/85 to-transparent" />
       </div>
 
-      {/* Text & actions fade in after the silent deadpan stare */}
+      {/* Text, live internet meme reaction & actions fade in after the silent deadpan stare */}
       <div
-        className={`mt-6 text-center max-w-md transition-all duration-500 ${
+        className={`flex flex-col items-center text-center max-w-xs sm:max-w-sm max-h-[94%] overflow-y-auto transition-all duration-500 ${
           revealUi ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3 pointer-events-none'
         }`}
       >
-        <p className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#fff5e1]">
+        <p className="text-xl sm:text-3xl font-extrabold tracking-tight text-[#fff5e1]">
           {reasonText}
         </p>
-        <p className="mt-2 text-xs sm:text-sm text-[#c7bca9] font-num">
+        <p className="mt-1.5 text-xs sm:text-sm text-[#c7bca9] font-num">
           {lang === 'ne'
             ? `फुटेका अण्डा: ${fmtNum(eggsBroken, lang)} · समय: ${fmtNum(Math.round(timeUsed), lang)} सेकेन्ड`
             : `Broken eggs: ${eggsBroken} · Time: ${Math.round(timeUsed)}s`}
         </p>
 
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
           <button
             onClick={onRetry}
-            className="flex items-center gap-2 px-6 py-3 rounded-xl bg-[#d95035] text-[#fffaf2] font-bold text-base hover:bg-[#c04229] active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#d95035] text-[#fffaf2] font-bold text-sm sm:text-base hover:bg-[#c04229] active:scale-95 transition-all cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-4 h-4" />
             {STRINGS.restart[lang]}
           </button>
           <button
             onClick={onOpenShop}
-            className="flex items-center gap-2 px-5 py-3 rounded-xl bg-[#2f2b26] text-[#f5ecdc] font-semibold text-sm border border-[#4a4239] hover:bg-[#3b3630] transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2f2b26] text-[#f5ecdc] font-semibold text-xs sm:text-sm border border-[#4a4239] hover:bg-[#3b3630] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Wrench className="w-4 h-4" />
             {STRINGS.upgrades[lang]}
@@ -128,7 +128,7 @@ export function GameOverOverlay({
           <button
             onClick={onHome}
             aria-label={STRINGS.home[lang]}
-            className="flex items-center justify-center w-11 h-11 rounded-xl bg-[#26221e] text-[#c7bca9] border border-[#3d3730] hover:text-white hover:bg-[#342f2a] transition-colors cursor-pointer"
+            className="flex items-center justify-center w-10 h-10 rounded-xl bg-[#26221e] text-[#c7bca9] border border-[#3d3730] hover:text-white hover:bg-[#342f2a] transition-colors cursor-pointer"
           >
             <Home className="w-4 h-4" />
           </button>

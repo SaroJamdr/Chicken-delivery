@@ -14,6 +14,8 @@ export type UpgradeLevels = Record<UpgradeKey, number>;
 
 export type FailReason = 'eggs' | 'time' | 'crash';
 
+export type WeatherType = 'clear' | 'mist' | 'gust' | 'mist_gust';
+
 export interface UpgradeDef {
   key: UpgradeKey;
   maxLevel: number;
@@ -212,6 +214,9 @@ export interface HudSnapshot {
   hasHatchWarning: boolean;
   level: LevelConfig;
   comboFlash: number;
+  weather: WeatherType;
+  mistLevel: number; // 0..1
+  windStrength: number; // -1 (headwind) .. +1 (tailwind)
 }
 
 export interface InputState {
