@@ -1,0 +1,6 @@
+{
+  "name": "Chicken Delivery",
+  "description": "अण्डा जोगाऊ, घर पुर्‍याऊ! A 2D physics comedy scooter delivery game set on Nepali hillside roads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
