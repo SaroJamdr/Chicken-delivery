@@ -15,6 +15,7 @@ import {
   Music,
   Wind,
   CloudFog,
+  LogOut,
 } from 'lucide-react';
 import { SoundEngine } from './game/audio';
 import { fmtNum, fmtRupees, getLevelConfig, STRINGS, UPGRADE_DEFS } from './game/data';
@@ -81,6 +82,20 @@ export default function App() {
   const [tiltStatus, setTiltStatus] = useState<'off' | 'on' | 'unsupported'>('off');
   const [activeTouchGas, setActiveTouchGas] = useState(false);
   const [activeTouchBrake, setActiveTouchBrake] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [exitMode, setExitMode] = useState<'home' | 'leave_game'>('leave_game');
+  const [noPrevPageNotice, setNoPrevPageNotice] = useState(false);
+
+  const exitReturnPlayingRef = useRef(false);
+  const guardPushedRef = useRef(false);
+  const leavingWholeGameRef = useRef(false);
+  const gameStateRef = useRef<GameState>(gameState);
+  const showShopRef = useRef(showShop);
+  const showExitConfirmRef = useRef(showExitConfirm);
+
+  gameStateRef.current = gameState;
+  showShopRef.current = showShop;
+  showExitConfirmRef.current = showExitConfirm;
 
   const lang: Language = save.lang;
 
@@ -163,6 +178,18 @@ export default function App() {
   // Keyboard controls (PC: D/Right = speed up, A/Left = brake, W/S or Up/Down = lean, Space = catch, H = horn)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (showExitConfirm) {
+        if (e.key === 'Escape') {
+          setShowExitConfirm(false);
+          if (exitReturnPlayingRef.current) {
+            exitReturnPlayingRef.current = false;
+            engineRef.current?.setState('PLAYING');
+            setGameState('PLAYING');
+          }
+        }
+        return;
+      }
+
       if (showShop) {
         if (e.key === 'Escape') setShowShop(false);
         return;
@@ -237,7 +264,75 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [gameState, loadedCount, save.level, showShop]);
+  }, [gameState, loadedCount, save.level, showShop, showExitConfirm]);
+
+  // Intercept browser/mobile Back button so leaving asks first and returns to the previous page without closing the tab
+  useEffect(() => {
+    const GUARD_FLAG = 'chickenDeliveryGuard';
+    try {
+      if (!window.history.state || !window.history.state[GUARD_FLAG]) {
+        window.history.pushState({ [GUARD_FLAG]: true }, '');
+        guardPushedRef.current = true;
+      } else {
+        guardPushedRef.current = true;
+      }
+    } catch {
+      guardPushedRef.current = false;
+    }
+
+    const onPopState = () => {
+      if (leavingWholeGameRef.current) return;
+
+      try {
+        window.history.pushState({ [GUARD_FLAG]: true }, '');
+        guardPushedRef.current = true;
+      } catch {
+        // ignore
+      }
+
+      if (showShopRef.current) {
+        setShowShop(false);
+        return;
+      }
+
+      if (showExitConfirmRef.current) {
+        setShowExitConfirm(false);
+        setNoPrevPageNotice(false);
+        if (exitReturnPlayingRef.current) {
+          exitReturnPlayingRef.current = false;
+          engineRef.current?.setState('PLAYING');
+          setGameState('PLAYING');
+        }
+        return;
+      }
+
+      if (gameStateRef.current === 'PLAYING') {
+        exitReturnPlayingRef.current = true;
+        engineRef.current?.setState('PAUSED');
+        setGameState('PAUSED');
+      } else {
+        exitReturnPlayingRef.current = false;
+      }
+      setNoPrevPageNotice(false);
+      setExitMode('leave_game');
+      setShowExitConfirm(true);
+    };
+
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (leavingWholeGameRef.current) return;
+      if (gameStateRef.current === 'PLAYING' || gameStateRef.current === 'LOADING_EGGS') {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, []);
 
   // Clean up gyro listener on unmount
   useEffect(() => {
@@ -396,11 +491,85 @@ export default function App() {
     }
   };
 
+  const requestExit = (mode: 'home' | 'leave_game' = 'home') => {
+    if (gameState === 'PLAYING') {
+      exitReturnPlayingRef.current = true;
+      engineRef.current?.setState('PAUSED');
+      setGameState('PAUSED');
+    } else {
+      exitReturnPlayingRef.current = false;
+    }
+    setNoPrevPageNotice(false);
+    setExitMode(mode);
+    setShowExitConfirm(true);
+  };
+
+  const cancelExit = () => {
+    setShowExitConfirm(false);
+    setNoPrevPageNotice(false);
+    if (exitReturnPlayingRef.current) {
+      exitReturnPlayingRef.current = false;
+      engineRef.current?.setState('PLAYING');
+      setGameState('PLAYING');
+    }
+  };
+
   const goHome = () => {
+    setShowExitConfirm(false);
+    setNoPrevPageNotice(false);
+    exitReturnPlayingRef.current = false;
     setShowShop(false);
     engineRef.current?.prepareLevel(save.level, true);
     engineRef.current?.setState('TITLE_MENU');
     setGameState('TITLE_MENU');
+  };
+
+  // Navigate back to the previous page in this same tab (NEVER calls window.close())
+  const leaveToPreviousPage = () => {
+    const referrer = document.referrer;
+    let safeReferrer: string | null = null;
+    if (referrer) {
+      try {
+        const parsed = new URL(referrer);
+        if (
+          (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+          parsed.href !== window.location.href
+        ) {
+          safeReferrer = parsed.href;
+        }
+      } catch {
+        safeReferrer = null;
+      }
+    }
+
+    const stepsBack = guardPushedRef.current ? -2 : -1;
+    const minHistoryNeeded = guardPushedRef.current ? 3 : 2;
+    const hasPreviousHistory = window.history.length >= minHistoryNeeded;
+
+    if (!hasPreviousHistory && !safeReferrer) {
+      setNoPrevPageNotice(true);
+      return;
+    }
+
+    leavingWholeGameRef.current = true;
+    soundRef.current?.stopEngine();
+    soundRef.current?.stopMusic();
+    setShowExitConfirm(false);
+
+    if (hasPreviousHistory) {
+      window.history.go(stepsBack);
+      // Fallback in case history entry stayed on same page
+      if (safeReferrer) {
+        const currentUrl = window.location.href;
+        window.setTimeout(() => {
+          if (window.location.href === currentUrl) {
+            window.location.replace(safeReferrer);
+          }
+        }, 250);
+      }
+    } else if (safeReferrer) {
+      window.location.replace(safeReferrer);
+    }
   };
 
   const currentLevelCfg = getLevelConfig(save.level);
@@ -505,6 +674,16 @@ export default function App() {
               >
                 {save.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
               </button>
+              <button
+                type="button"
+                onClick={() => requestExit('leave_game')}
+                aria-label={STRINGS.exitBtn[lang]}
+                title={STRINGS.exitBtn[lang]}
+                className="h-9 px-3 rounded-lg bg-[#1d241f]/65 hover:bg-[#b83f28]/85 text-[#fdf6e7] flex items-center gap-1.5 text-xs font-bold backdrop-blur-xs border border-white/15 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{STRINGS.exitBtn[lang]}</span>
+              </button>
             </div>
           </div>
 
@@ -565,7 +744,7 @@ export default function App() {
               </div>
             </div>
             <button
-              onClick={goHome}
+              onClick={() => requestExit('home')}
               aria-label={STRINGS.home[lang]}
               className="w-10 h-10 rounded-xl bg-[#f8f2e4]/92 border border-[#e0d4be] text-[#2b2620] flex items-center justify-center hover:bg-white shadow-sm cursor-pointer"
             >
@@ -927,7 +1106,7 @@ export default function App() {
                 {lang === 'ne' ? 'Switch to English' : 'नेपाली भाषामा'}
               </button>
               <button
-                onClick={goHome}
+                onClick={() => requestExit('home')}
                 className="w-full py-2 text-xs font-semibold text-[#8c4838] hover:underline cursor-pointer"
               >
                 {STRINGS.home[lang]}
@@ -1027,7 +1206,7 @@ export default function App() {
           timeUsed={failInfo.timeUsed}
           onRetry={() => startLoadingPhase(save.level)}
           onOpenShop={() => setShowShop(true)}
-          onHome={goHome}
+          onHome={() => requestExit('home')}
         />
       )}
 
@@ -1040,6 +1219,64 @@ export default function App() {
           onBuy={handleBuyUpgrade}
           onClose={() => setShowShop(false)}
         />
+      )}
+
+      {/* ---------------- EXIT CONFIRMATION POPUP ---------------- */}
+      {showExitConfirm && (
+        <div className="absolute inset-0 z-[60] flex items-center justify-center bg-black/58 backdrop-blur-xs p-4">
+          <div className="w-full max-w-xs sm:max-w-sm rounded-2xl bg-[#f7f2e7] text-[#1f1c17] p-5 sm:p-6 border border-[#dfd5c1] shadow-2xl text-center animate-fade-in-up">
+            <h2 className="text-xl sm:text-2xl font-extrabold">
+              {exitMode === 'home' ? STRINGS.exitHomeTitle[lang] : STRINGS.exitTitle[lang]}
+            </h2>
+            <p className="mt-2 text-xs sm:text-sm text-[#5d5447] leading-relaxed">
+              {noPrevPageNotice
+                ? STRINGS.exitNoPrevPage[lang]
+                : exitMode === 'home'
+                ? STRINGS.exitHomeBody[lang]
+                : STRINGS.exitBody[lang]}
+            </p>
+            <div className="mt-5 flex items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={cancelExit}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-[#2a8f7c] hover:bg-[#237a69] text-white font-bold text-sm cursor-pointer active:scale-95 transition-all whitespace-nowrap"
+              >
+                {STRINGS.exitStay[lang]}
+              </button>
+              {exitMode === 'home' ? (
+                <button
+                  type="button"
+                  onClick={goHome}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-[#d95035] hover:bg-[#c04228] text-white font-bold text-sm cursor-pointer active:scale-95 transition-all whitespace-nowrap"
+                >
+                  {STRINGS.exitConfirm[lang]}
+                </button>
+              ) : (
+                !noPrevPageNotice && (
+                  <button
+                    type="button"
+                    onClick={leaveToPreviousPage}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-[#d95035] hover:bg-[#c04228] text-white font-bold text-sm cursor-pointer active:scale-95 transition-all whitespace-nowrap"
+                  >
+                    {STRINGS.exitLeaveGame[lang]}
+                  </button>
+                )
+              )}
+            </div>
+            {exitMode === 'home' && !noPrevPageNotice && (
+              <button
+                type="button"
+                onClick={() => {
+                  setExitMode('leave_game');
+                  setNoPrevPageNotice(false);
+                }}
+                className="mt-3 text-xs font-semibold text-[#8c4838] hover:underline cursor-pointer"
+              >
+                {STRINGS.exitLeaveGame[lang]}
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

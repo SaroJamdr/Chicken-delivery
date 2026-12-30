@@ -246,4 +246,22 @@ export const STRINGS = {
   tiltOn: { ne: 'टिल्ट अन', en: 'Tilt On' },
   tiltOff: { ne: 'टिल्ट अफ', en: 'Tilt Off' },
   dayPrefix: { ne: 'दिन', en: 'Day' },
+  exitTitle: { ne: 'खेल छोड्ने हो?', en: 'Leave the game?' },
+  exitHomeTitle: { ne: 'मुख्य पृष्ठमा फर्कने हो?', en: 'Return to Title Menu?' },
+  exitBody: {
+    ne: 'के तपाईं पूरा खेल छोड्न चाहनुहुन्छ? यो ट्याब बन्द नगरी अघिल्लो पृष्ठमा फर्कनुहुनेछ।',
+    en: 'Are you sure you want to leave? You will return to the previous page without closing this tab.',
+  },
+  exitHomeBody: {
+    ne: 'हालको यात्रा रोकिनेछ र तपाईं खेलको मुख्य पृष्ठमा फर्कनुहुनेछ।',
+    en: 'Your current ride will stop and you will return to the game start screen.',
+  },
+  exitNoPrevPage: {
+    ne: 'यो ट्याबमा अघिल्लो पृष्ठ भेटिएन। ट्याब बन्द नहोस् भनेर तपाईं यहीँ रहनुहुनेछ।',
+    en: 'No previous page was found in this tab, so it stayed open right here.',
+  },
+  exitStay: { ne: 'खेल्दै जाऊँ', en: 'Stay' },
+  exitConfirm: { ne: 'मुख्य पृष्ठ', en: 'Title Menu' },
+  exitLeaveGame: { ne: 'बाहिर जानुहोस्', en: 'Leave Game' },
+  exitBtn: { ne: 'बाहिर', en: 'Exit' },
 };
